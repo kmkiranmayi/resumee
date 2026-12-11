@@ -1,0 +1,19 @@
+# Environments & Secrets
+.env
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local SQLite database & generated artifacts
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.zip
+*.log
