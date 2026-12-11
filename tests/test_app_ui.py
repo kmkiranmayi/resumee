@@ -31,6 +31,7 @@ def test_app_boots_and_navigates_all_10_sections_empty_state(monkeypatch, tmp_pa
         "ATS & Keyword Analysis",
         "Career Recommendations",
         "Skill Gap Analysis",
+        "AI Video Interview",
         "Job Finder",
         "Saved Jobs",
         "PDF Reports",
@@ -74,6 +75,7 @@ def test_app_full_analyzed_workflow_across_all_pages(
         "ATS & Keyword Analysis",
         "Career Recommendations",
         "Skill Gap Analysis",
+        "AI Video Interview",
         "Job Finder",
         "Saved Jobs",
         "PDF Reports",
@@ -81,6 +83,15 @@ def test_app_full_analyzed_workflow_across_all_pages(
     ]:
         at.sidebar.radio[0].set_value(section).run()
         assert not at.exception, f"Exception raised on analyzed page: {section}"
+
+    # Verify starting Live Video Interview works cleanly in UI
+    at.sidebar.radio[0].set_value("AI Video Interview").run()
+    start_btns = [b for b in at.button if "Start Live Video Interview" in b.label]
+    assert len(start_btns) == 1
+    start_btns[0].click().run()
+    assert not at.exception
+    assert at.session_state["iv_active"] is True
+    assert len(at.session_state["iv_questions"]) == 5
 
     # Verify PDF generation button on PDF Reports page
     at.sidebar.radio[0].set_value("PDF Reports").run()

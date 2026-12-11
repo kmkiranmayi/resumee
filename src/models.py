@@ -253,3 +253,77 @@ class SavedJobRecord(BaseModel):
     notes: str = ""
     saved_at: str = ""
     updated_at: str = ""
+
+
+class InterviewQuestion(BaseModel):
+    """Single interview prompt tailored to candidate resume and target role."""
+
+    question_id: str
+    index: int
+    category: Literal[
+        "Introduction",
+        "Technical",
+        "Project Deep-Dive",
+        "Behavioral",
+        "Scenario / System Design",
+    ]
+    prompt: str
+    expected_topics: List[str] = Field(default_factory=list)
+    difficulty: Literal["Fresher / Intern", "Entry / Junior", "Mid-Level"] = "Entry / Junior"
+    follow_up_hint: str = ""
+
+
+class DeliveryTelemetry(BaseModel):
+    """Objective audio/video delivery metrics from the live interview booth."""
+
+    duration_sec: float = 0.0
+    word_count: int = 0
+    speaking_wpm: float = 0.0
+    filler_word_count: int = 0
+    filler_words_found: List[str] = Field(default_factory=list)
+    camera_active: bool = False
+    mic_active: bool = False
+    lighting_score: float = 0.0
+    presence_score: float = 0.0
+
+
+class AnswerEvaluation(BaseModel):
+    """Multi-dimensional AI or rule-based evaluation of a single interview response."""
+
+    question_id: str
+    question_text: str
+    category: str
+    transcript: str
+    technical_score: float
+    communication_score: float
+    structure_score: float
+    delivery_score: float
+    overall_score: float
+    strengths: List[str] = Field(default_factory=list)
+    improvements: List[str] = Field(default_factory=list)
+    missing_concepts: List[str] = Field(default_factory=list)
+    coaching_tip: str = ""
+    sample_strong_answer: str = ""
+    follow_up_question: str = ""
+    telemetry: DeliveryTelemetry = Field(default_factory=DeliveryTelemetry)
+    engine_mode: str = "Rule-Based Interview Engine"
+
+
+class InterviewSessionSummary(BaseModel):
+    """Complete mock interview scorecard and readiness verdict."""
+
+    candidate_name: str
+    target_role: str
+    interview_type: str
+    difficulty: str
+    overall_score: float
+    readiness_verdict: str
+    category_averages: Dict[str, float] = Field(default_factory=dict)
+    evaluations: List[AnswerEvaluation] = Field(default_factory=list)
+    top_strengths: List[str] = Field(default_factory=list)
+    priority_improvements: List[str] = Field(default_factory=list)
+    engine_mode: str = "Rule-Based Interview Engine"
+    created_at: str = Field(
+        default_factory=lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    )
+

@@ -71,6 +71,30 @@ class AIImprovementsPayload(BaseModel):
     priority_actions: List[str] = Field(default_factory=list)
 
 
+class AIInterviewQuestionItem(BaseModel):
+    category: str = "Technical"
+    prompt: str
+    expected_topics: List[str] = Field(default_factory=list)
+    follow_up_hint: str = ""
+
+
+class AIInterviewQuestionsPayload(BaseModel):
+    questions: List[AIInterviewQuestionItem] = Field(default_factory=list)
+
+
+class AIAnswerEvaluationPayload(BaseModel):
+    transcribed_answer: str = ""
+    technical_score: float = 6.0
+    communication_score: float = 6.0
+    structure_score: float = 6.0
+    strengths: List[str] = Field(default_factory=list)
+    improvements: List[str] = Field(default_factory=list)
+    missing_concepts: List[str] = Field(default_factory=list)
+    coaching_tip: str = ""
+    sample_strong_answer: str = ""
+    follow_up_question: str = ""
+
+
 def _classify_exception(exc: Exception) -> tuple[str, str]:
     """Map SDK/network exceptions into clear, user-friendly error categories."""
     msg = str(exc)
@@ -116,7 +140,7 @@ def _strip_json_fences(raw_text: str) -> str:
 
 
 def _invoke_structured_gemini(
-    prompt: str,
+    prompt: Any,
     schema_cls: Type[T],
     config: AppConfig,
 ) -> AICallResult[T]:
@@ -315,3 +339,62 @@ def generate_improvements_with_ai(
 ) -> AICallResult[AIImprovementsPayload]:
     """Alias wrapper for generating holistic resume improvement suggestions."""
     return rewrite_resume_sections_with_ai(resume, target_role, config)
+
+
+def generate_interview_questions_with_ai(
+    target_role: str,
+    interview_type: str,
+    difficulty: str,
+    count: int,
+    config: AppConfig,
+    resume: Optional[ExtractedResume] = None,
+) -> AICallResult[AIInterviewQuestionsPayload]:
+    """Generate role-specific and resume-grounded live interview questions using Gemini."""
+    resume_ctx = (
+        f"Candidate Skills: {', '.join(resume.technical_skills[:20])}\n"
+        f"Projects: {'; '.join(resume.projects[:4])}\n"
+        f"Internships/Experience: {'; '.join((resume.internships + resume.work_experience)[:3])}\n"
+        f"Education: {'; '.join(resume.education[:2])}"
+        if resume is not None
+        else "No resume uploaded; focus on realistic industry questions for the target role."
+    )
+    prompt = (
+        f"You are conducting a live {interview_type} video interview for a {target_role} position "
+        f"at {difficulty} level.\n"
+        f"Generate exactly {count} realistic, progressive interview questions.\n"
+        "Category choices: Introduction, Technical, Project Deep-Dive, Behavioral, Scenario / System Design.\n"
+        "STRICT RULE: Only reference projects or skills actually present in the candidate context below; never invent credentials.\n\n"
+        f"{resume_ctx}"
+    )
+    return _invoke_structured_gemini(prompt, AIInterviewQuestionsPayload, config)
+
+
+def evaluate_interview_answer_with_ai(
+    question_text: str,
+    question_category: str,
+    expected_topics: List[str],
+    target_role: str,
+    transcript: str,
+    config: AppConfig,
+    audio_bytes: Optional[bytes] = None,
+    audio_mime: str = "audio/wav",
+) -> AICallResult[AIAnswerEvaluationPayload]:
+    """Evaluate a spoken or written interview response, supporting optional multimodal audio."""
+    prompt_text = (
+        f"You are an expert technical interviewer evaluating a live video interview answer for {target_role}.\n"
+        f"Question ({question_category}): {question_text}\n"
+        f"Expected Key Topics: {', '.join(expected_topics) or 'Clarity, problem solving, relevant examples'}\n"
+        f"Captured Speech Transcript: {transcript.strip() or '(Evaluate directly from attached audio if provided)'}\n\n"
+        "Score technical_score, communication_score, and structure_score strictly on a 0.0 to 10.0 scale.\n"
+        "Provide concise strengths, actionable improvements, missing_concepts, a practical coaching_tip, "
+        "a realistic sample_strong_answer, and one sharp follow_up_question based on what the candidate said.\n"
+        "If audio is attached and transcript is empty/short, populate transcribed_answer accurately from the audio.\n"
+        "Never fabricate candidate experience in sample_strong_answer; frame it as an illustrative structure."
+    )
+    contents: Any = prompt_text
+    if audio_bytes:
+        contents = [
+            prompt_text,
+            types.Part.from_bytes(data=audio_bytes, mime_type=audio_mime),
+        ]
+    return _invoke_structured_gemini(contents, AIAnswerEvaluationPayload, config)

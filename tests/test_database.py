@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from src.database import DatabaseManager
-from src.models import JobListing
+from src.models import InterviewSessionSummary, JobListing
 
 
 def _sample_job(uid: str = "job-001") -> JobListing:
@@ -69,11 +69,25 @@ def test_database_history_and_clear_all(tmp_db_path: Path) -> None:
         summary_data={"skills_count": 12},
     )
     db.log_report_metadata("Priya Sharma", "Python Developer", 7.8, "Priya_Report.pdf")
+    db.save_interview_session(
+        InterviewSessionSummary(
+            candidate_name="Priya Sharma",
+            target_role="Python Developer",
+            interview_type="Technical Round",
+            difficulty="Entry / Junior",
+            overall_score=8.1,
+            readiness_verdict="Strong Hire Signal",
+            category_averages={"Technical Accuracy": 8.2},
+            evaluations=[],
+        )
+    )
 
     assert len(db.get_analysis_history()) == 1
     assert len(db.get_report_history()) == 1
+    assert len(db.get_interview_sessions()) == 1
 
     db.clear_all_data()
     assert db.get_saved_jobs() == []
     assert db.get_analysis_history() == []
     assert db.get_report_history() == []
+    assert db.get_interview_sessions() == []

@@ -418,3 +418,35 @@ def render_career_match_chart(matches: List[CareerMatch]) -> go.Figure:
         font=dict(family="Inter, sans-serif", color="#0F172A", size=12),
     )
     return fig
+
+
+def render_interview_radar_chart(category_averages: Dict[str, float]) -> go.Figure:
+    labels = list(category_averages.keys())
+    values = list(category_averages.values())
+    if labels:
+        labels = labels + [labels[0]]
+        values = values + [values[0]]
+
+    fig = go.Figure(
+        go.Scatterpolar(
+            r=values,
+            theta=labels,
+            fill="toself",
+            fillcolor="rgba(37, 99, 235, 0.20)",
+            line=dict(color="#2563EB", width=2.5),
+            marker=dict(size=7, color="#4F46E5"),
+        )
+    )
+    fig.update_layout(
+        polar=dict(
+            radialaxis=dict(visible=True, range=[0, 10], gridcolor="#CBD5E1"),
+            angularaxis=dict(gridcolor="#CBD5E1"),
+            bgcolor="rgba(255,255,255,0.6)",
+        ),
+        showlegend=False,
+        height=320,
+        margin=dict(l=30, r=30, t=25, b=25),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="Inter, sans-serif", color="#0F172A", size=12),
+    )
+    return fig

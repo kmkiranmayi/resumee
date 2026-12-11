@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -20,6 +21,15 @@ from src.config import MAX_FILE_SIZE_BYTES, AppConfig, load_config, mask_secret
 from src.database import VALID_JOB_STATUSES, DatabaseManager
 from src.extractor import ResumeExtractionError, extract_resume, validate_uploaded_file
 from src.gemini_client import analyze_resume_with_ai, match_job_with_ai
+from src.interview_engine import (
+    INTERVIEW_DIFFICULTIES,
+    INTERVIEW_TYPES,
+    compute_delivery_telemetry,
+    evaluate_interview_answer,
+    format_interview_transcript_markdown,
+    generate_interview_questions,
+    summarize_interview_session,
+)
 from src.job_finder import (
     build_external_search_links,
     clear_job_cache,
@@ -27,9 +37,10 @@ from src.job_finder import (
     search_live_jobs,
 )
 from src.knowledge_base import CAREER_ROLES, SKILL_CATEGORIES
-from src.models import ExtractedResume, JobListing
+from src.models import ExtractedResume, InterviewQuestion, JobListing
 from src.pdf_report import generate_one_page_pdf_report
 from src.scoring import SCORING_DOCUMENTATION, score_resume
+from src.video_interview_component import render_live_video_interview_booth
 from src.ui_components import (
     inject_custom_css,
     render_career_match_chart,
@@ -37,6 +48,7 @@ from src.ui_components import (
     render_circular_score_gauge,
     render_empty_state,
     render_hero,
+    render_interview_radar_chart,
     render_kpi_card,
     render_pills,
     render_proficiency_donut,
@@ -51,6 +63,7 @@ NAV_SECTIONS = [
     "ATS & Keyword Analysis",
     "Career Recommendations",
     "Skill Gap Analysis",
+    "AI Video Interview",
     "Job Finder",
     "Saved Jobs",
     "PDF Reports",
@@ -82,6 +95,16 @@ def _init_session_state() -> None:
         "session_adzuna_key": "",
         "session_jobicy_enabled": None,
         "use_gemini_ai": True,
+        "iv_active": False,
+        "iv_questions": [],
+        "iv_index": 0,
+        "iv_evaluations": [],
+        "iv_summary": None,
+        "iv_engine_label": "Rule-Based Interview Engine",
+        "iv_last_submit_ts": None,
+        "iv_follow_up_q": None,
+        "iv_type": INTERVIEW_TYPES[0],
+        "iv_difficulty": INTERVIEW_DIFFICULTIES[1],
     }
     for k, v in defaults.items():
         if k not in st.session_state:
@@ -240,16 +263,20 @@ def page_home(config: AppConfig, db: DatabaseManager) -> None:
             """,
             unsafe_allow_html=True,
         )
-        b1, b2, b3 = st.columns(3)
+        b1, b2, b3, b4 = st.columns(4)
         with b1:
             if st.button("Analyze Resume", type="primary", use_container_width=True):
                 st.session_state.nav_page = "Resume Analyzer"
                 st.rerun()
         with b2:
+            if st.button("Live Video Interview", use_container_width=True):
+                st.session_state.nav_page = "AI Video Interview"
+                st.rerun()
+        with b3:
             if st.button("Find Live Jobs", use_container_width=True):
                 st.session_state.nav_page = "Job Finder"
                 st.rerun()
-        with b3:
+        with b4:
             if st.button("Export PDF Report", use_container_width=True):
                 st.session_state.nav_page = "PDF Reports"
                 st.rerun()
@@ -838,6 +865,364 @@ def page_skill_gap_analysis() -> None:
             st.markdown(f"- {x}")
 
 
+def _process_interview_submission(
+    question: InterviewQuestion,
+    transcript: str,
+    duration_sec: float,
+    camera_active: bool,
+    mic_active: bool,
+    lighting_score: float,
+    presence_score: float,
+    target_role: str,
+    config: AppConfig,
+    audio_bytes: Optional[bytes] = None,
+    use_ai: bool = True,
+) -> None:
+    telemetry = compute_delivery_telemetry(
+        transcript=transcript,
+        duration_sec=duration_sec,
+        camera_active=camera_active,
+        mic_active=mic_active,
+        lighting_score=lighting_score,
+        presence_score=presence_score,
+    )
+    ev, fallback_note = evaluate_interview_answer(
+        question=question,
+        transcript=transcript,
+        target_role=target_role,
+        telemetry=telemetry,
+        config=config,
+        audio_bytes=audio_bytes,
+        audio_mime="audio/wav",
+        use_ai=use_ai,
+    )
+    st.session_state.iv_evaluations.append(ev)
+    st.session_state.iv_follow_up_q = None
+    if fallback_note:
+        st.toast(f"Rule-based evaluation used: {fallback_note[:80]}")
+    else:
+        st.toast(f"Evaluated answer ({ev.overall_score:.1f}/10) via {ev.engine_mode}.")
+
+
+def page_video_interview(config: AppConfig, db: DatabaseManager) -> None:
+    render_hero(
+        "LIVE AI VIDEO INTERVIEW STUDIO",
+        "AI Live Video Interview",
+        "Practice a realistic webcam + voice mock interview tailored to your uploaded resume and target role—featuring live speech captions, AI interviewer voice (TTS), speaking pace & presence telemetry, dynamic follow-ups, and multi-dimensional scoring.",
+    )
+
+    resume: Optional[ExtractedResume] = st.session_state.get("resume_data")
+    if resume is None:
+        st.info(
+            "Tip: Upload your resume in Resume Analyzer to unlock project-specific deep-dive questions, or start a role-based mock video interview immediately."
+        )
+
+    role_options = list(CAREER_ROLES.keys())
+    default_role_idx = (
+        role_options.index(st.session_state.target_role)
+        if st.session_state.target_role in role_options
+        else 0
+    )
+
+    # Setup & Controls Card
+    with st.expander("Interview Session Setup", expanded=not st.session_state.iv_active and st.session_state.iv_summary is None):
+        c1, c2, c3, c4 = st.columns([1.4, 1.3, 1.0, 0.8])
+        with c1:
+            iv_role = st.selectbox("Target Role", role_options, index=default_role_idx, key="iv_role_select")
+        with c2:
+            iv_type = st.selectbox("Interview Round", INTERVIEW_TYPES, index=INTERVIEW_TYPES.index(st.session_state.iv_type))
+        with c3:
+            iv_diff = st.selectbox("Difficulty", INTERVIEW_DIFFICULTIES, index=INTERVIEW_DIFFICULTIES.index(st.session_state.iv_difficulty))
+        with c4:
+            q_count = st.selectbox("Questions", [3, 5, 7], index=1)
+
+        s_col1, s_col2 = st.columns([1.5, 1.0])
+        with s_col1:
+            use_ai_iv = st.toggle(
+                "Use Gemini AI Interviewer (live audio + contextual follow-ups when API key set)",
+                value=st.session_state.use_gemini_ai and config.is_gemini_configured,
+                disabled=not config.is_gemini_configured,
+                key="iv_use_ai_toggle",
+            )
+            if not config.is_gemini_configured:
+                st.caption("GEMINI_API_KEY not configured — using the resume-grounded Rule-Based Interview Engine.")
+        with s_col2:
+            start_btn = st.button("Start Live Video Interview", type="primary", use_container_width=True)
+
+        if start_btn:
+            st.session_state.target_role = iv_role
+            st.session_state.iv_type = iv_type
+            st.session_state.iv_difficulty = iv_diff
+            qs, eng_label, fb_note = generate_interview_questions(
+                target_role=iv_role,
+                interview_type=iv_type,
+                difficulty=iv_diff,
+                count=int(q_count),
+                config=config,
+                resume=resume,
+                use_ai=use_ai_iv,
+            )
+            st.session_state.iv_questions = qs
+            st.session_state.iv_index = 0
+            st.session_state.iv_evaluations = []
+            st.session_state.iv_summary = None
+            st.session_state.iv_active = True
+            st.session_state.iv_engine_label = eng_label
+            st.session_state.iv_follow_up_q = None
+            st.session_state.iv_last_submit_ts = None
+            if fb_note:
+                st.toast(f"Using Rule-Based Interview Engine ({fb_note[:70]})")
+            else:
+                st.toast(f"Interview ready ({len(qs)} questions via {eng_label})!")
+            st.rerun()
+
+    # Active Interview Booth
+    questions: List[InterviewQuestion] = st.session_state.get("iv_questions") or []
+    evals = st.session_state.get("iv_evaluations") or []
+    idx = int(st.session_state.get("iv_index") or 0)
+
+    if st.session_state.iv_active and questions and idx < len(questions):
+        current_q = st.session_state.iv_follow_up_q or questions[idx]
+        is_follow_up = st.session_state.iv_follow_up_q is not None
+
+        st.progress(min(1.0, len(evals) / len(questions)), text=f"Progress: {len(evals)}/{len(questions)} questions evaluated • Engine: {st.session_state.iv_engine_label}")
+
+        # 1. Live Webcam / Mic / TTS / Speech-to-Text Bidirectional Booth
+        trigger_json = render_live_video_interview_booth(
+            question_id=current_q.question_id,
+            index=current_q.index,
+            total=len(questions),
+            category=("Follow-Up • " + current_q.category) if is_follow_up else current_q.category,
+            difficulty=current_q.difficulty,
+            prompt=current_q.prompt,
+            key="live_video_booth_main",
+        )
+
+        if trigger_json:
+            try:
+                payload = json.loads(trigger_json)
+                sub_ts = payload.get("submitted_at")
+                if sub_ts and sub_ts != st.session_state.iv_last_submit_ts:
+                    st.session_state.iv_last_submit_ts = sub_ts
+                    transcript = str(payload.get("transcript") or "").strip()
+                    if not transcript:
+                        st.warning("No speech transcript was captured. Speak into your mic or type your answer in the box and submit again.")
+                    else:
+                        _process_interview_submission(
+                            question=current_q,
+                            transcript=transcript,
+                            duration_sec=float(payload.get("duration_sec") or 0.0),
+                            camera_active=bool(payload.get("camera_active")),
+                            mic_active=bool(payload.get("mic_active")),
+                            lighting_score=float(payload.get("lighting_score") or 0.0),
+                            presence_score=float(payload.get("presence_score") or 0.0),
+                            target_role=st.session_state.target_role,
+                            config=config,
+                            use_ai=bool(st.session_state.get("iv_use_ai_toggle", True)),
+                        )
+                        st.rerun()
+            except Exception as exc:
+                st.error(f"Could not parse interview submission: {exc}")
+
+        # 2. Native Streamlit Audio / Text Fallback (works in all browsers & multimodal Gemini audio)
+        with st.expander("Alternative Voice Recorder (WAV -> Gemini Multimodal) or Manual Answer", expanded=False):
+            audio_val = st.audio_input("Record direct microphone audio (optional)", key=f"iv_audio_{current_q.question_id}")
+            typed_fallback = st.text_area(
+                "Or type / paste your response",
+                key=f"iv_typed_{current_q.question_id}",
+                height=110,
+                placeholder="Type your response here if you prefer not to use live browser speech recognition...",
+            )
+            if st.button("Evaluate Audio / Typed Response", key=f"iv_eval_alt_{current_q.question_id}", type="primary"):
+                audio_bytes = audio_val.getvalue() if audio_val is not None else None
+                if not typed_fallback.strip() and not audio_bytes:
+                    st.warning("Please record audio or enter a typed answer first.")
+                else:
+                    _process_interview_submission(
+                        question=current_q,
+                        transcript=typed_fallback.strip(),
+                        duration_sec=45.0 if audio_bytes else max(15.0, len(typed_fallback.split()) / 2.2),
+                        camera_active=False,
+                        mic_active=audio_bytes is not None,
+                        lighting_score=0.0,
+                        presence_score=0.0,
+                        target_role=st.session_state.target_role,
+                        config=config,
+                        audio_bytes=audio_bytes,
+                        use_ai=bool(st.session_state.get("iv_use_ai_toggle", True)),
+                    )
+                    st.rerun()
+
+        # 3. Latest Evaluation Feedback + Follow-up + Next/Finish Actions
+        if evals and evals[-1].question_id == current_q.question_id:
+            last_ev = evals[-1]
+            st.markdown("### Instant AI Answer Evaluation")
+            m1, m2, m3, m4, m5 = st.columns(5)
+            with m1:
+                render_kpi_card("Overall", f"{last_ev.overall_score:.1f}/10", last_ev.engine_mode[:22])
+            with m2:
+                render_kpi_card("Technical", f"{last_ev.technical_score:.1f}/10", "Accuracy & depth")
+            with m3:
+                render_kpi_card("Communication", f"{last_ev.communication_score:.1f}/10", "Clarity")
+            with m4:
+                render_kpi_card("Structure", f"{last_ev.structure_score:.1f}/10", "STAR & logic")
+            with m5:
+                render_kpi_card(
+                    "Delivery",
+                    f"{last_ev.delivery_score:.1f}/10",
+                    f"{last_ev.telemetry.speaking_wpm:.0f} WPM • {last_ev.telemetry.filler_word_count} fillers",
+                )
+
+            fb_l, fb_r = st.columns(2)
+            with fb_l:
+                st.markdown("**Strengths Observed:**")
+                for s in last_ev.strengths:
+                    st.markdown(f"- {s}")
+                st.markdown("**Coaching Tip:**")
+                st.info(last_ev.coaching_tip)
+            with fb_r:
+                st.markdown("**Areas to Improve:**")
+                for imp in last_ev.improvements:
+                    st.markdown(f"- {imp}")
+                if last_ev.missing_concepts:
+                    st.markdown("**Missed Concepts:** " + render_pills(last_ev.missing_concepts, "amber"), unsafe_allow_html=True)
+
+            if last_ev.sample_strong_answer:
+                with st.expander("View Sample Strong Answer Structure"):
+                    st.write(last_ev.sample_strong_answer)
+
+            nav1, nav2, nav3 = st.columns([1.2, 1.2, 1.0])
+            with nav1:
+                if last_ev.follow_up_question and not is_follow_up:
+                    if st.button("Answer AI Follow-Up Question", use_container_width=True):
+                        st.session_state.iv_follow_up_q = InterviewQuestion(
+                            question_id=f"{current_q.question_id}-fu",
+                            index=current_q.index,
+                            category=current_q.category,
+                            prompt=last_ev.follow_up_question,
+                            expected_topics=current_q.expected_topics,
+                            difficulty=current_q.difficulty,
+                            follow_up_hint="",
+                        )
+                        st.rerun()
+            with nav2:
+                if idx + 1 < len(questions):
+                    if st.button("Next Question →", type="primary", use_container_width=True):
+                        st.session_state.iv_index = idx + 1
+                        st.session_state.iv_follow_up_q = None
+                        st.rerun()
+                else:
+                    if st.button("Finish & Generate Scorecard", type="primary", use_container_width=True):
+                        summary = summarize_interview_session(
+                            candidate_name=resume.candidate_name if resume else "Candidate",
+                            target_role=st.session_state.target_role,
+                            interview_type=st.session_state.iv_type,
+                            difficulty=st.session_state.iv_difficulty,
+                            evaluations=st.session_state.iv_evaluations,
+                        )
+                        st.session_state.iv_summary = summary
+                        st.session_state.iv_active = False
+                        db.save_interview_session(summary)
+                        st.toast("Interview complete! Scorecard saved to history.")
+                        st.rerun()
+            with nav3:
+                if st.button("End Early & Score", use_container_width=True):
+                    summary = summarize_interview_session(
+                        candidate_name=resume.candidate_name if resume else "Candidate",
+                        target_role=st.session_state.target_role,
+                        interview_type=st.session_state.iv_type,
+                        difficulty=st.session_state.iv_difficulty,
+                        evaluations=st.session_state.iv_evaluations,
+                    )
+                    st.session_state.iv_summary = summary
+                    st.session_state.iv_active = False
+                    if summary.evaluations:
+                        db.save_interview_session(summary)
+                    st.rerun()
+        else:
+            # Allow skipping a question cleanly
+            if st.button("Skip Question →"):
+                if idx + 1 < len(questions):
+                    st.session_state.iv_index = idx + 1
+                    st.session_state.iv_follow_up_q = None
+                else:
+                    summary = summarize_interview_session(
+                        candidate_name=resume.candidate_name if resume else "Candidate",
+                        target_role=st.session_state.target_role,
+                        interview_type=st.session_state.iv_type,
+                        difficulty=st.session_state.iv_difficulty,
+                        evaluations=st.session_state.iv_evaluations,
+                    )
+                    st.session_state.iv_summary = summary
+                    st.session_state.iv_active = False
+                    if summary.evaluations:
+                        db.save_interview_session(summary)
+                st.rerun()
+
+    # Final Executive Scorecard
+    summary = st.session_state.get("iv_summary")
+    if summary is not None and not st.session_state.iv_active:
+        st.markdown("## Mock Video Interview Executive Scorecard")
+        sc1, sc2 = st.columns([0.9, 1.3])
+        with sc1:
+            render_circular_score_gauge(summary.overall_score, label="Interview Score")
+            st.markdown(
+                f"""
+                <div class="saas-card">
+                    <div class="kpi-label">Readiness Verdict</div>
+                    <div class="kpi-value" style="font-size:1.25rem;">{html.escape(summary.readiness_verdict)}</div>
+                    <div class="kpi-sub">{html.escape(summary.target_role)} • {html.escape(summary.interview_type)}</div>
+                    <div class="kpi-sub">Engine: {html.escape(summary.engine_mode)}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        with sc2:
+            if summary.category_averages:
+                st.plotly_chart(
+                    render_interview_radar_chart(summary.category_averages),
+                    use_container_width=True,
+                )
+
+        st.markdown("### Key Interview Takeaways")
+        t1, t2 = st.columns(2)
+        with t1:
+            st.markdown("**Top Strengths**")
+            for s in summary.top_strengths:
+                st.markdown(f"- {s}")
+        with t2:
+            st.markdown("**Priority Improvements**")
+            for imp in summary.priority_improvements:
+                st.markdown(f"- {imp}")
+
+        md_report = format_interview_transcript_markdown(summary)
+        st.download_button(
+            "Download Full Interview Transcript & Coaching Notes (.md)",
+            data=md_report.encode("utf-8"),
+            file_name=f"Interview_Report_{summary.target_role.replace(' ', '_')}.md",
+            mime="text/markdown",
+            type="primary",
+        )
+
+    # Past Interview Sessions from SQLite
+    past_sessions = db.get_interview_sessions(limit=8)
+    if past_sessions and not st.session_state.iv_active:
+        st.markdown("### Past Video Interview Sessions")
+        for sess in past_sessions:
+            st.markdown(
+                f"""
+                <div class="saas-card" style="padding:0.85rem 1.1rem;">
+                    <strong>{html.escape(sess['candidate_name'])}</strong> — {html.escape(sess['target_role'])}
+                    <span class="pill pill-blue">{sess['overall_score']:.1f}/10</span>
+                    <span class="pill pill-indigo">{html.escape(sess['readiness_verdict'])}</span>
+                    <span class="pill pill-slate">{sess['question_count']} Qs • {html.escape(sess['interview_type'])}</span>
+                    <div class="kpi-sub">{html.escape(sess['engine_mode'])} • {html.escape(sess['created_at'])}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+
 def page_job_finder(config: AppConfig, db: DatabaseManager) -> None:
     render_hero(
         "LIVE VACANCY DISCOVERY",
@@ -1252,6 +1637,8 @@ def main() -> None:
         page_career_recommendations()
     elif page == "Skill Gap Analysis":
         page_skill_gap_analysis()
+    elif page == "AI Video Interview":
+        page_video_interview(config, db)
     elif page == "Job Finder":
         page_job_finder(config, db)
     elif page == "Saved Jobs":

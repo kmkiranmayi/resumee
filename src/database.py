@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from src.models import JobListing, SavedJobRecord
+from src.models import InterviewSessionSummary, JobListing, SavedJobRecord
 
 VALID_JOB_STATUSES = ("Interested", "Applied", "Interview", "Rejected", "Offer")
 
@@ -96,6 +96,23 @@ class DatabaseManager:
                     overall_score REAL NOT NULL,
                     file_name TEXT NOT NULL,
                     generated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS interview_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    candidate_name TEXT NOT NULL,
+                    target_role TEXT NOT NULL,
+                    interview_type TEXT NOT NULL,
+                    difficulty TEXT NOT NULL,
+                    question_count INTEGER NOT NULL,
+                    overall_score REAL NOT NULL,
+                    readiness_verdict TEXT NOT NULL,
+                    engine_mode TEXT NOT NULL,
+                    summary_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
                 )
                 """
             )
@@ -351,11 +368,57 @@ class DatabaseManager:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def save_interview_session(self, summary: InterviewSessionSummary) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO interview_sessions (
+                    candidate_name, target_role, interview_type, difficulty,
+                    question_count, overall_score, readiness_verdict, engine_mode,
+                    summary_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    summary.candidate_name,
+                    summary.target_role,
+                    summary.interview_type,
+                    summary.difficulty,
+                    len(summary.evaluations),
+                    float(summary.overall_score),
+                    summary.readiness_verdict,
+                    summary.engine_mode,
+                    summary.model_dump_json(),
+                    _utc_now(),
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def get_interview_sessions(self, limit: int = 20) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM interview_sessions ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            item = dict(r)
+            item["summary"] = json.loads(item.pop("summary_json", "{}"))
+            out.append(item)
+        return out
+
+    def delete_interview_session(self, session_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM interview_sessions WHERE id = ?", (session_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
     def clear_all_data(self) -> None:
-        """Delete all saved candidate data, analysis history, saved jobs, and report metadata."""
+        """Delete all saved candidate data, analysis history, saved jobs, interviews, and report metadata."""
         with self._connect() as conn:
             conn.execute("DELETE FROM analysis_history")
             conn.execute("DELETE FROM candidate_profiles")
             conn.execute("DELETE FROM saved_jobs")
             conn.execute("DELETE FROM report_metadata")
+            conn.execute("DELETE FROM interview_sessions")
             conn.commit()
