@@ -6,7 +6,7 @@ import concurrent.futures
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Generic, List, Optional, Type, TypeVar
+from typing import Any, Dict, Generic, List, Optional, Tuple, Type, TypeVar
 
 from google import genai
 from google.genai import types
@@ -23,6 +23,7 @@ from src.models import (
 T = TypeVar("T", bound=BaseModel)
 
 FALLBACK_MODELS: List[str] = [
+    "gemini-3.5-flash",
     "gemini-2.5-flash",
     "gemini-2.0-flash",
     "gemini-1.5-flash",
@@ -378,16 +379,34 @@ def evaluate_interview_answer_with_ai(
     config: AppConfig,
     audio_bytes: Optional[bytes] = None,
     audio_mime: str = "audio/wav",
+    resume: Optional[ExtractedResume] = None,
+    previous_answers: Optional[List[Tuple[str, str]]] = None,
 ) -> AICallResult[AIAnswerEvaluationPayload]:
     """Evaluate a spoken or written interview response, supporting optional multimodal audio."""
+    resume_context = (
+        f"Candidate skills: {', '.join(resume.technical_skills[:15])}\n"
+        f"Candidate projects: {'; '.join(resume.projects[:4])}\n"
+        f"Candidate experience: {'; '.join((resume.internships + resume.work_experience)[:3])}\n"
+        f"Candidate education: {'; '.join(resume.education[:2])}"
+        if resume is not None
+        else "No resume was provided."
+    )
+    history_context = "\n".join(
+        f"Previous question: {question[:400]}\nPrevious answer: {answer[:1200]}"
+        for question, answer in (previous_answers or [])[-4:]
+        if question.strip() or answer.strip()
+    ) or "No previous interview answers."
     prompt_text = (
         f"You are an expert technical interviewer evaluating a live video interview answer for {target_role}.\n"
+        f"Resume-grounded candidate context:\n{resume_context}\n\n"
+        f"Previous interview exchanges:\n{history_context}\n\n"
         f"Question ({question_category}): {question_text}\n"
         f"Expected Key Topics: {', '.join(expected_topics) or 'Clarity, problem solving, relevant examples'}\n"
         f"Captured Speech Transcript: {transcript.strip() or '(Evaluate directly from attached audio if provided)'}\n\n"
         "Score technical_score, communication_score, and structure_score strictly on a 0.0 to 10.0 scale.\n"
         "Provide concise strengths, actionable improvements, missing_concepts, a practical coaching_tip, "
-        "a realistic sample_strong_answer, and one sharp follow_up_question based on what the candidate said.\n"
+        "a realistic sample_strong_answer, and one sharp follow_up_question based on the current answer, "
+        "the candidate's resume, and previous interview exchanges. Do not invent candidate experience.\n"
         "If audio is attached and transcript is empty/short, populate transcribed_answer accurately from the audio.\n"
         "Never fabricate candidate experience in sample_strong_answer; frame it as an illustrative structure."
     )

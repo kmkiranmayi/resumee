@@ -7,16 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "app_data.db"
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB upload limit
 ALLOWED_EXTENSIONS = {"pdf", "docx"}
-
-# Load .env once at import time if present (never override explicit OS env vars)
-load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
-
 
 def _parse_bool(value: Optional[str], default: bool = True) -> bool:
     if value is None or value.strip() == "":
@@ -24,14 +20,15 @@ def _parse_bool(value: Optional[str], default: bool = True) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "on", "enabled"}
 
 
+def _environment_value(name: str, file_values: dict[str, Optional[str]]) -> str:
+    """Prefer a non-empty process variable, then use the current project .env value."""
+    process_value = os.getenv(name, "")
+    return process_value.strip() or (file_values.get(name) or "").strip()
+
+
 def mask_secret(secret: Optional[str]) -> str:
-    """Return a masked representation of a secret suitable for UI display."""
-    if not secret:
-        return "Not configured"
-    clean = secret.strip()
-    if len(clean) <= 8:
-        return "••••" + clean[-2:] if len(clean) > 2 else "••••"
-    return f"{clean[:4]}••••{clean[-4:]}"
+    """Return configuration status without revealing any part of a secret."""
+    return "Configured" if secret and secret.strip() else "Not configured"
 
 
 @dataclass(frozen=True)
@@ -44,7 +41,7 @@ class AppConfig:
     jobicy_api_enabled: bool = True
     app_env: str = "development"
     db_path: Path = DEFAULT_DB_PATH
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash"
     gemini_timeout_seconds: int = 30
     job_api_timeout_seconds: int = 12
 
@@ -65,34 +62,35 @@ def load_config(
     db_path_override: Optional[Path] = None,
 ) -> AppConfig:
     """Load configuration from environment variables with optional session overrides."""
-    load_dotenv(dotenv_path=BASE_DIR / ".env", override=False)
+    env_path = BASE_DIR / ".env"
+    file_values = dotenv_values(env_path)
 
     gemini_key = (
         gemini_override
         if gemini_override is not None and gemini_override.strip()
-        else os.getenv("GEMINI_API_KEY", "")
+        else _environment_value("GEMINI_API_KEY", file_values)
     ).strip()
 
     adzuna_id = (
         adzuna_id_override
         if adzuna_id_override is not None and adzuna_id_override.strip()
-        else os.getenv("ADZUNA_APP_ID", "")
+        else _environment_value("ADZUNA_APP_ID", file_values)
     ).strip()
 
     adzuna_key = (
         adzuna_key_override
         if adzuna_key_override is not None and adzuna_key_override.strip()
-        else os.getenv("ADZUNA_APP_KEY", "")
+        else _environment_value("ADZUNA_APP_KEY", file_values)
     ).strip()
 
     jobicy_enabled = (
         jobicy_override
         if jobicy_override is not None
-        else _parse_bool(os.getenv("JOBICY_API_ENABLED"), default=True)
+        else _parse_bool(_environment_value("JOBICY_API_ENABLED", file_values), default=True)
     )
 
-    app_env = os.getenv("APP_ENV", "development").strip() or "development"
-    db_path_env = os.getenv("APP_DB_PATH", "").strip()
+    app_env = _environment_value("APP_ENV", file_values) or "development"
+    db_path_env = _environment_value("APP_DB_PATH", file_values)
     db_path = db_path_override or (Path(db_path_env) if db_path_env else DEFAULT_DB_PATH)
 
     return AppConfig(

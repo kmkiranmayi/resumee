@@ -110,7 +110,9 @@ def test_evaluate_answer_rule_based_and_summary() -> None:
     assert "Technical Accuracy" in md
 
 
-def test_evaluate_answer_mocked_gemini_multimodal_audio_and_fallback() -> None:
+def test_evaluate_answer_mocked_gemini_multimodal_audio_and_fallback(
+    sample_extracted_resume: ExtractedResume,
+) -> None:
     q = InterviewQuestion(
         question_id="q-2",
         index=1,
@@ -142,12 +144,24 @@ def test_evaluate_answer_mocked_gemini_multimodal_audio_and_fallback() -> None:
         mock_client_cls.return_value = mock_client
 
         ev, fb = evaluate_interview_answer(
-            q, "", "Backend Developer", tel, config=cfg, audio_bytes=b"RIFFfakewav", use_ai=True
+            q,
+            "",
+            "Backend Developer",
+            tel,
+            config=cfg,
+            audio_bytes=b"RIFFfakewav",
+            use_ai=True,
+            resume=sample_extracted_resume,
+            previous_answers=[("Earlier question", "Earlier answer detail")],
         )
+        prompt = mock_client.models.generate_content.call_args.kwargs["contents"][0]
     assert fb is None
     assert "Gemini AI" in ev.engine_mode
     assert "JWT signs claims" in ev.transcript
     assert ev.follow_up_question == "Where should a browser store tokens safely?"
+    assert "FastAPI Task & Auth Backend" in prompt
+    assert "Earlier question" in prompt
+    assert "Earlier answer detail" in prompt
 
     # Verify graceful fallback on API failure
     with patch("src.gemini_client.genai.Client") as mock_client_cls:

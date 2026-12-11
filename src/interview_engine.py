@@ -416,6 +416,8 @@ def evaluate_interview_answer(
     audio_bytes: Optional[bytes] = None,
     audio_mime: str = "audio/wav",
     use_ai: bool = True,
+    resume: Optional[ExtractedResume] = None,
+    previous_answers: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple[AnswerEvaluation, Optional[str]]:
     """Evaluate a candidate's live interview answer via Gemini AI (multimodal/text) or Rule-Based rubric."""
     clean_transcript = (transcript or "").strip()
@@ -432,6 +434,8 @@ def evaluate_interview_answer(
             config=config,
             audio_bytes=audio_bytes,
             audio_mime=audio_mime,
+            resume=resume,
+            previous_answers=previous_answers,
         )
         if ai_res.success and ai_res.data:
             payload = ai_res.data

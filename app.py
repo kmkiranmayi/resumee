@@ -877,6 +877,7 @@ def _process_interview_submission(
     config: AppConfig,
     audio_bytes: Optional[bytes] = None,
     use_ai: bool = True,
+    resume: Optional[ExtractedResume] = None,
 ) -> None:
     telemetry = compute_delivery_telemetry(
         transcript=transcript,
@@ -895,6 +896,11 @@ def _process_interview_submission(
         audio_bytes=audio_bytes,
         audio_mime="audio/wav",
         use_ai=use_ai,
+        resume=resume,
+        previous_answers=[
+            (evaluation.question_text, evaluation.transcript)
+            for evaluation in st.session_state.get("iv_evaluations", [])[-4:]
+        ],
     )
     st.session_state.iv_evaluations.append(ev)
     st.session_state.iv_follow_up_q = None
@@ -939,7 +945,7 @@ def page_video_interview(config: AppConfig, db: DatabaseManager) -> None:
         s_col1, s_col2 = st.columns([1.5, 1.0])
         with s_col1:
             use_ai_iv = st.toggle(
-                "Use Gemini AI Interviewer (live audio + contextual follow-ups when API key set)",
+                "Use Gemini AI Interviewer (resume-grounded questions + contextual answer follow-ups)",
                 value=st.session_state.use_gemini_ai and config.is_gemini_configured,
                 disabled=not config.is_gemini_configured,
                 key="iv_use_ai_toggle",
@@ -1019,6 +1025,7 @@ def page_video_interview(config: AppConfig, db: DatabaseManager) -> None:
                             target_role=st.session_state.target_role,
                             config=config,
                             use_ai=bool(st.session_state.get("iv_use_ai_toggle", True)),
+                            resume=resume,
                         )
                         st.rerun()
             except Exception as exc:
@@ -1050,6 +1057,7 @@ def page_video_interview(config: AppConfig, db: DatabaseManager) -> None:
                         config=config,
                         audio_bytes=audio_bytes,
                         use_ai=bool(st.session_state.get("iv_use_ai_toggle", True)),
+                        resume=resume,
                     )
                     st.rerun()
 
